@@ -99,6 +99,77 @@ Connection closed ...
 
 ---
 
+## 🧩 Key Code Snippets
+
+> Simplified versions that show the core idea. Your actual files may have slightly different messages.
+
+### Server: listen, accept, reply
+
+```java
+try (ServerSocket serverSocket = new ServerSocket(5050)) {
+    System.out.println("Server Started .. Waiting for Client..");
+
+    try (Socket socket = serverSocket.accept();   // blocks until a client connects
+         BufferedReader in = new BufferedReader(
+                 new InputStreamReader(socket.getInputStream()));
+         PrintWriter out = new PrintWriter(socket.getOutputStream(), true)) { // true = autoFlush
+
+        System.out.println("Client is Connected: " + socket.getInetAddress());
+
+        String line;
+        while ((line = in.readLine()) != null) {          // null = client disconnected
+            System.out.println("Client says: " + line);
+            if (line.equalsIgnoreCase("exit")) break;
+            out.println("Server Received: " + line.toUpperCase());
+        }
+    }
+    System.out.println("Connection closed ...");
+}
+```
+
+### Client: connect, send, read the reply
+
+```java
+try (Socket socket = new Socket("127.0.0.1", 5050);
+     BufferedReader in = new BufferedReader(
+             new InputStreamReader(socket.getInputStream()));
+     PrintWriter out = new PrintWriter(socket.getOutputStream(), true);
+     Scanner sc = new Scanner(System.in)) {
+
+    System.out.println("Connected to server at 127.0.0.1 : port 5050");
+
+    while (true) {
+        System.out.println("Enter message (for exit) type exit:");
+        String msg = sc.nextLine();
+        out.println(msg);                       // send to server
+
+        if (msg.equalsIgnoreCase("exit")) {
+            System.out.println("GoodBye..");
+            break;
+        }
+        System.out.println(in.readLine());      // wait for the server's reply
+    }
+}
+```
+
+### Handling errors (recommended)
+
+```java
+try {
+    // ... socket code from above ...
+} catch (ConnectException e) {
+    System.err.println("Server is not running. Start the server first.");
+} catch (BindException e) {
+    System.err.println("Port 5050 is already in use.");
+} catch (SocketException e) {
+    System.err.println("Connection lost: " + e.getMessage());
+} catch (IOException e) {
+    System.err.println("I/O error: " + e.getMessage());
+}
+```
+
+---
+
 ## 📚 Computer Networks Concepts Used
 
 | Concept | Simple explanation |
@@ -140,6 +211,62 @@ Projects/
 - **Why `autoFlush = true`?** Network streams hold data in a buffer. Without auto-flush, the message never leaves your computer, and both sides wait forever for each other (a deadlock).
 - **Why `try-with-resources`?** It automatically closes sockets and streams, so the port is freed even if an error happens.
 - **Current limitation:** The server handles **one client at a time**, and the chat is turn-based (client sends, server replies).
+
+---
+
+## ⚠️ Edge Cases & Platform Notes
+
+### 🌐 Loopback addresses (`127.0.0.1` vs `127.0.0.11`)
+
+The whole range `127.0.0.0/8` is reserved for loopback, but **operating systems treat it differently**:
+
+| OS | `127.0.0.1` | Other `127.x.x.x` (e.g. `127.0.0.11`) |
+| :-- | :-- | :-- |
+| **Linux** | ✅ Works | ✅ Works out of the box (the whole `127.0.0.0/8` block is loopback) |
+| **Windows** | ✅ Works | ✅ Usually works |
+| **macOS** | ✅ Works | ❌ Fails by default. Add an alias first: `sudo ifconfig lo0 alias 127.0.0.11 up` |
+
+**Rule of thumb:** always use `127.0.0.1` in this project. It works everywhere.
+
+Also remember: if the server is bound to a specific address, the client must use that exact address.
+
+```java
+// Listens on ALL local addresses, so any 127.x.x.x works (where the OS allows it)
+new ServerSocket(5050);
+
+// Listens ONLY on 127.0.0.1, so connecting to 127.0.0.11 will be refused
+new ServerSocket(5050, 50, InetAddress.getByName("127.0.0.1"));
+```
+
+### 🔌 Connection edge cases
+
+| Situation | What happens | How to handle it |
+| :-- | :-- | :-- |
+| **Client starts before server** | `ConnectException: Connection refused` | Start the server first, or catch the exception and show a friendly message. |
+| **Port 5050 already in use** | `BindException: Address already in use` | Close the other program or pick a different port in both files. |
+| **Client closes abruptly** (Ctrl+C, window closed) | `readLine()` returns `null`, or `SocketException: Connection reset` | Loop with `while ((line = in.readLine()) != null)` and catch `SocketException`. |
+| **Server stops while client is connected** | Client gets `null` from `readLine()` or a `SocketException` | Check for `null` and exit gracefully. |
+| **Second client connects** | It **waits** in the OS backlog until the first client leaves | Use one thread per client (see Future Improvements). |
+| **Server restarted right away** | Port may stay busy for a short time (`TIME_WAIT`) | Wait a few seconds, or call `serverSocket.setReuseAddress(true)` before binding. |
+
+### ⌨️ Input edge cases
+
+| Input | Behaviour | Tip |
+| :-- | :-- | :-- |
+| `exit`, `EXIT`, `Exit` | Only works for all cases if you use `equalsIgnoreCase("exit")` | Use `equalsIgnoreCase`, not `equals`. |
+| ` exit ` (extra spaces) | Will not match `exit` | Call `.trim()` on the input. |
+| Empty message (just Enter) | Sends an empty line; the server replies with an empty uppercase message | Skip empty input: `if (msg.isBlank()) continue;` |
+| Non-English text or emoji | May show as `?` if the charset differs | Use `new InputStreamReader(in, StandardCharsets.UTF_8)` on both sides. |
+
+### 🖥️ Environment edge cases
+
+| Environment | Problem | Fix |
+| :-- | :-- | :-- |
+| **`localhost` instead of `127.0.0.1`** | May resolve to IPv6 `::1`, while the server listens on IPv4 only | Use `127.0.0.1`, or run with `-Djava.net.preferIPv4Stack=true`. |
+| **Client on another machine** | `127.0.0.1` means *that machine itself*, not the server | Use the server's LAN IP (e.g. `192.168.x.x`) and allow port 5050 in the firewall. |
+| **Firewall / antivirus** | Blocks connections from other devices | Allow Java or port 5050 through the firewall. |
+| **WSL2 / Docker** | `localhost` inside the container or VM is not your host | For Docker use `-p 5050:5050` and make sure the server isn't bound to `127.0.0.1` only. |
+| **Idle connection** | `readLine()` can block forever | Set a timeout with `socket.setSoTimeout(30000);` and catch `SocketTimeoutException`. |
 
 ---
 
